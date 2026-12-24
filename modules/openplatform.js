@@ -59,40 +59,7 @@ FUNC.error = function($, err, message) {
 exports.install = function() {
 	// ROUTE('GET   /', $ => $.redirect(CONF.$api));
 	ROUTE('+GET  /*', admin);
-	ROUTE('POST  /pipe/', pipe);
 };
-
-function pipe($) {
-
-	if (CONF.pipetoken && $.query.token !== CONF.pipetoken) {
-		$.invalid(401);
-		return;
-	}
-
-	let model = $.body;
-	let user = $.headers.authorization;
-
-	try {
-		user = user ? JSON.parse(Buffer.from(user, 'base64').toString('utf8')) : null;
-	} catch {
-		$.invalid(401);
-		return;
-	}
-
-	if (user) {
-		if (user.language)
-			$.language = user.language;
-		else if ($.query.language)
-			$.language = $.query.language;
-
-		if (user.permissions && typeof(user.permissions) === 'string')
-			user.permissions = user.permissions.split(',');
-	}
-
-	let action = ACTION(model.schema, model.data, $);
-	user && action.user(user);
-	action.callback($.callback());
-}
 
 function admin($) {
 
@@ -130,13 +97,6 @@ function admin($) {
 const ADMIN = { id: 'admin', sa: true, name: 'Admin', permissions: [] };
 
 AUTH(function($) {
-
-	let path = $.split[0];
-
-	if (path === 'pipe') {
-		$.invalid();
-		return;
-	}
 
 	let token = $.query.token || $.headers['x-token'];
 	if (token) {
@@ -207,21 +167,6 @@ NEWACTION('Account', {
 	}
 });
 
-NEWACTION('API', {
-	name: 'External API call',
-	input: '*schema,data:object',
-	route: '+POST ?pipe/',
-	user: true,
-	action: function($, model) {
-		$.pipe(model.schema, model.data, null, function(err, response) {
-			if (err)
-				$.invalid(err);
-			else
-				$.callback(response);
-		});
-	}
-});
-
 // ==================================
 // OpenPlatform
 // ==================================
@@ -287,18 +232,19 @@ Data.auth = function($) {
 	var tmp = m[0].substring(6).split('~');
 	var token = tmp[0];
 	var sign = tmp[1];
+
+	// The signature is checked in every request, also when the session is in memory
+	var checksum = a.replace('~' + sign, '').md5(CONF.op_reqtoken);
+	if (checksum !== sign) {
+		$.invalid();
+		return;
+	}
+
 	var session = Data.sessions[token];
 
 	if (session) {
 		Data.onread && Data.onread(session);
 		$.success(session);
-		return;
-	}
-
-	var checksum = a.replace('~' + sign, '').md5(CONF.op_reqtoken);
-
-	if (checksum !== sign) {
-		$.invalid();
 		return;
 	}
 
@@ -395,48 +341,6 @@ function Logout() {
 		Data.onremove && Data.onremove(session);
 	}
 }
-
-Total.extend('Options', 'pipe', function(schema, data, permissions, callback) {
-	let $ = this;
-	let user = $.user;
-	user = { id: user.id, name: user.name, email: user.email, language: user.language, permissions: permissions };
-	return PIPE(schema, data, user, callback ? callback : $);
-});
-
-// Example: PIPE('HelpDesk|Tickets', null, { id: String, name: String, permissions: String });
-global.PIPE = function(schema, data, user, callback) {
-
-	if (!callback || callback.invalid) {
-		return new Promise(function(resolve, reject) {
-			global.PIPE(schema, data, user, function(err, response) {
-				if (err) {
-					if (callback.invalid)
-						callback.invalid(err);
-					else
-						reject(err);
-				} else
-					resolve(response);
-			});
-		});
-	}
-
-	let index = schema.indexOf('|');
-	if (index === -1) {
-		callback('Invalid external module name');
-		return;
-	}
-
-	let module = schema.substring(0, index);
-	let url = CONF[module];
-
-	if (!url) {
-		callback('Invalid external module name');
-		return;
-	}
-
-	let payload = { schema: schema.substring(index + 1), data: data };
-	RESTBuilder.POST(url, payload).keepalive().header('authorization', Buffer.from(JSON.stringify(user), 'utf8').toString('base64')).callback((err, response) => callback(err, response));
-};
 
 // Real-time synchronization between apps through the WebSocket
 Total.extend('Options', 'notify', function(data) {
